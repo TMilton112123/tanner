@@ -1,0 +1,98 @@
+parameters:
+  - name: service_name
+    type: object
+
+  - name: app_path 
+    displayName: Passenger App Group
+    type: object
+
+  - name: dependsOn
+    type: object
+    default: []
+
+jobs:
+- job: restart_service
+  displayName: Restart Service
+  dependsOn: ${{ parameters.dependsOn }}
+  pool:
+    name: $(agentPool)
+  steps: 
+    - checkout: TMDevopsAzureGeneric
+    - template: ../../Steps/Utils/JobInfo.yaml
+
+    ###Eventually setup to use a template once it has been genericized### 
+    # - template: ../../Steps/Utils/RestartService.yaml
+    #   parameters: 
+    #     service_name: ${{ parameters.service_name }}
+
+    - script: |
+        services=$(echo "${{ parameters.service_name }}" | tr ',' ' ')
+        if echo "$services" | grep -qw "passenger"; then
+          services="passenger"
+        fi
+        echo "##vso[task.setvariable variable=services]$services"
+      displayName: Preprocess services
+
+    - task: Bash@3
+      inputs:
+        targetType: 'inline'
+        script : |
+          services=$(echo "$(services)")
+          instances=$(echo "$(instance)" | tr ',' ' ')
+          app_paths=$(echo "${{ parameters.app_path }}" | tr ',' ' ')
+
+          for ip in $instances; do
+            for service in $services; do
+              if [ "$service" = "passenger" ]; then
+                for app_group_path in $app_paths; do
+                  echo ==================================================================================
+                  ssh -i $(key_path) ec2-user@$ip -o StrictHostKeyChecking=no "rvmsudo passenger-config restart-app /var/www/$app_group_path/current"
+                  echo ==================================================================================
+                  if [ $? -ne 0 ]; then
+                   echo Could Not Find Passenger App Group $app_group_path
+                   exit
+                  fi
+                done
+               fi 
+              done
+            done
+      displayName: Passenger App Group Restart
+      condition: eq(variables['services'], 'passenger')
+
+    - script: |
+        services=$(echo "${{ parameters.service_name }}" | tr ',' ' ')
+        instances=$(echo "$(instance)" | tr ',' ' ')
+
+        expanded_services=""
+        for service in $services; do
+          if [ "$service" = "sidekiq" ]; then
+            expanded_services="$expanded_services sidekiq_assess_admin sidekiq_portal_user_mgmt sidekiq_rpt_info_svc"
+          else
+            expanded_services="$expanded_services $service"
+          fi
+        done      
+
+        filtered_services=$(echo "$expanded_services" | tr ' ' '\n' | grep -vw "passenger" | tr '\n' ' ' | xargs)
+
+        for ip in $instances; do
+          ssh -i $(key_path) ec2-user@$ip -o StrictHostKeyChecking=no bash -c "'
+            for service in $filtered_services; do
+              echo Restarting Service: \$service on $ip...
+              sudo systemctl restart \$service
+              if [ \$? -eq 0 ]; then
+                sudo systemctl is-active --quiet \$service
+                if [ \$? -eq 0 ]; then
+                  echo \$service successfully restarted and is active on $ip
+                else
+                  echo Failed to confirm \$service is active after restart on $ip
+                  overall_status=1
+                fi
+              else
+                echo Failed to restart \$service on $ip
+                overall_status=1
+              fi
+            done
+          '"
+        done
+      displayName: Restart Service
+

@@ -1,0 +1,6 @@
+location                 = "westus"
+region                   = "westus"
+environment              = "dev"
+point_of_contact         = "tanner.j.milton@gmail.com"
+kv_sku                   = "standard"
+sub_id                   = "82122a52-a31a-4040-8ea8-ec6fef3554db"
